@@ -19,10 +19,11 @@ const defaultQueueSize = 100
 type JobRepository interface {
 	Add(ctx context.Context, job model.JobModel) error
 	Get(ctx context.Context, id string) (model.JobModel, error)
-	Update(ctx context.Context, job model.JobModel) error
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context) ([]model.JobModel, error)
 	FindByType(ctx context.Context, jobType string) ([]model.JobModel, error)
+	StartJob(ctx context.Context, id string) (model.JobModel, error)
+	FinishJob(ctx context.Context, id string, workErr error) (model.JobModel, error)
 }
 
 type WorkFunc func(ctx context.Context, job model.JobModel) error
@@ -113,32 +114,14 @@ func (s *JobService) Delete(ctx context.Context, ID string) error {
 }
 
 func (s *JobService) Process(ctx context.Context, job model.JobModel) error {
-	current, err := s.repo.Get(ctx, job.ID)
+	running, err := s.repo.StartJob(ctx, job.ID)
 	if err != nil {
-		return fmt.Errorf("process %q: get: %w", job.ID, err)
-	}
-
-	if err := current.Start(); err != nil {
 		return fmt.Errorf("process %q: start: %w", job.ID, err)
 	}
 
-	if err := s.repo.Update(ctx, current); err != nil {
-		return fmt.Errorf("process %q: save running: %w", job.ID, err)
-	}
+	workErr := s.work(ctx, running)
 
-	workErr := s.work(ctx, current)
-
-	if workErr != nil {
-		err = current.Fail(workErr)
-	} else {
-		err = current.Complete()
-	}
-
-	if err != nil {
-		return fmt.Errorf("process %q: finish: %w", job.ID, err)
-	}
-
-	saveErr := s.repo.Update(context.WithoutCancel(ctx), current)
+	_, saveErr := s.repo.FinishJob(context.WithoutCancel(ctx), job.ID, workErr)
 	if saveErr != nil {
 		slog.Error("JobService.Process: save result", "id", job.ID, "err", saveErr)
 		saveErr = fmt.Errorf("process %q: save result: %w", job.ID, saveErr)
