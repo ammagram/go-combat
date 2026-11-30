@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"math/bits"
+	"strings"
 	"testing"
 	"time"
 )
+
+const testJobID = "3f1c2a9e-8b4d-4c6a-9e2f-1a2b3c4d5e6f"
 
 func TestJobModel_transitionTo(t *testing.T) {
 	tests := []struct {
@@ -241,19 +244,32 @@ func TestJobModel_IsFinished(t *testing.T) {
 }
 
 func TestJobModel_Validate(t *testing.T) {
+	payload := []byte{0, 1, 2}
+
 	tests := []struct {
 		name    string
 		job     JobModel
 		wantErr error
 	}{
-		{name: "valid", job: JobModel{ID: "1", Type: "email", Status: Created, Payload: []byte{0, 1, 2}}, wantErr: nil},
-		{name: "empty ID", job: JobModel{ID: "", Type: "email", Status: Created, Payload: []byte{0, 1, 2}}, wantErr: ErrInvalidJob},
-		{name: "empty Type", job: JobModel{ID: "1", Type: "", Status: Created, Payload: []byte{0, 1, 2}}, wantErr: ErrInvalidJob},
-		{name: "invalid Status", job: JobModel{ID: "1", Type: "email", Status: 99, Payload: []byte{0, 1, 2}}, wantErr: ErrInvalidJob},
-		{name: "empty Payload", job: JobModel{ID: "1", Type: "email", Status: Created, Payload: nil}, wantErr: ErrInvalidJob},
-		{name: "zero-length Payload", job: JobModel{ID: "1", Type: "email", Status: Created, Payload: []byte{}}, wantErr: ErrInvalidJob},
-		{name: "payload at limit", job: JobModel{ID: "1", Type: "email", Status: Created, Payload: make([]byte, MaxPayloadSize)}, wantErr: nil},
-		{name: "payload over limit", job: JobModel{ID: "1", Type: "email", Status: Created, Payload: make([]byte, MaxPayloadSize+1)}, wantErr: ErrInvalidJob},
+		{name: "valid", job: JobModel{ID: testJobID, Type: "email", Status: Created, Payload: payload}, wantErr: nil},
+		{name: "empty ID", job: JobModel{ID: "", Type: "email", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "non-uuid ID", job: JobModel{ID: "job-1", Type: "email", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "uppercase uuid ID", job: JobModel{ID: strings.ToUpper(testJobID), Type: "email", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "braced uuid ID", job: JobModel{ID: "{" + testJobID + "}", Type: "email", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "urn uuid ID", job: JobModel{ID: "urn:uuid:" + testJobID, Type: "email", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "empty Type", job: JobModel{ID: testJobID, Type: "", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "type 1 char", job: JobModel{ID: testJobID, Type: "a", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "type 2 chars", job: JobModel{ID: testJobID, Type: "ab", Status: Created, Payload: payload}, wantErr: nil},
+		{name: "type 1 char with spaces", job: JobModel{ID: testJobID, Type: "  a  ", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "type only spaces", job: JobModel{ID: testJobID, Type: "     ", Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "type 50 chars", job: JobModel{ID: testJobID, Type: strings.Repeat("a", MaxTypeLength), Status: Created, Payload: payload}, wantErr: nil},
+		{name: "type 51 chars", job: JobModel{ID: testJobID, Type: strings.Repeat("a", MaxTypeLength+1), Status: Created, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "type 50 cyrillic chars", job: JobModel{ID: testJobID, Type: strings.Repeat("я", MaxTypeLength), Status: Created, Payload: payload}, wantErr: nil},
+		{name: "invalid Status", job: JobModel{ID: testJobID, Type: "email", Status: 99, Payload: payload}, wantErr: ErrInvalidJob},
+		{name: "nil Payload", job: JobModel{ID: testJobID, Type: "email", Status: Created, Payload: nil}, wantErr: ErrInvalidJob},
+		{name: "zero-length Payload", job: JobModel{ID: testJobID, Type: "email", Status: Created, Payload: []byte{}}, wantErr: ErrInvalidJob},
+		{name: "payload at limit", job: JobModel{ID: testJobID, Type: "email", Status: Created, Payload: make([]byte, MaxPayloadSize)}, wantErr: nil},
+		{name: "payload over limit", job: JobModel{ID: testJobID, Type: "email", Status: Created, Payload: make([]byte, MaxPayloadSize+1)}, wantErr: ErrInvalidJob},
 	}
 
 	for _, tt := range tests {
@@ -348,4 +364,31 @@ func TestNewJob(t *testing.T) {
 	if job.CreatedAt.Before(before) || job.CreatedAt.After(after) {
 		t.Errorf("CreatedAt = %v, want between %v and %v", job.CreatedAt, before, after)
 	}
+}
+
+func TestParseJobStatus(t *testing.T) {
+	for _, status := range []JobStatus{Created, Waiting, Running, Done} {
+		t.Run(status.String(), func(t *testing.T) {
+			// Act
+			got, err := ParseJobStatus(status.String())
+
+			// Assert
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != status {
+				t.Fatalf("got %v, want %v", got, status)
+			}
+		})
+	}
+
+	t.Run("unknown", func(t *testing.T) {
+		// Act
+		_, err := ParseJobStatus("bananas")
+
+		// Assert
+		if !errors.Is(err, ErrUnknownStatus) {
+			t.Fatalf("got %v, want %v", err, ErrUnknownStatus)
+		}
+	})
 }

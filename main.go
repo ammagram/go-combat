@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"jobflow/internal/database"
 	"jobflow/internal/handler"
 	"jobflow/internal/model"
 	"jobflow/internal/repository"
@@ -25,7 +26,14 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	repo := repository.NewMemoryJobRepository()
+	dbPool, err := database.NewPool(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		slog.Error("connect to database", "err", err)
+		return 1
+	}
+	defer dbPool.Close()
+
+	repo := repository.NewPostgresJobRepository(dbPool)
 
 	jobService := service.NewJobService(repo, service.WithWork(func(ctx context.Context, j model.JobModel) error {
 		select {

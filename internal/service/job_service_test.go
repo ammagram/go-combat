@@ -9,15 +9,21 @@ import (
 	"testing"
 )
 
+const testJobID = "3f1c2a9e-8b4d-4c6a-9e2f-1a2b3c4d5e6f"
+
 type fakeRepo struct {
 	JobRepository
-	addErr    error
-	added     []model.JobModel
-	getJob    model.JobModel
-	getErr    error
-	gotID     string
-	deleteErr error
-	deletedID string
+	addErr       error
+	added        []model.JobModel
+	getJob       model.JobModel
+	getErr       error
+	gotID        string
+	deleteErr    error
+	deletedID    string
+	startErr     error
+	finishErr    error
+	finishCalled bool
+	finishWork   error
 }
 
 func (f *fakeRepo) Add(ctx context.Context, newJob model.JobModel) error {
@@ -50,10 +56,29 @@ func (f *fakeRepo) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+func (f *fakeRepo) StartJob(ctx context.Context, id string) (model.JobModel, error) {
+	if f.startErr != nil {
+		return model.JobModel{}, f.startErr
+	}
+
+	return model.JobModel{ID: id, Status: model.Running}, nil
+}
+
+func (f *fakeRepo) FinishJob(ctx context.Context, id string, workErr error) (model.JobModel, error) {
+	f.finishCalled = true
+	f.finishWork = workErr
+
+	if f.finishErr != nil {
+		return model.JobModel{}, f.finishErr
+	}
+
+	return model.JobModel{ID: id, Status: model.Done}, nil
+}
+
 var _ JobRepository = (*fakeRepo)(nil)
 
 func TestJobService_Create(t *testing.T) {
-	var input = CreateJobInput{ID: "a", Type: "type", Payload: []byte{1, 2, 3}}
+	var input = CreateJobInput{ID: testJobID, Type: "type", Payload: []byte{1, 2, 3}}
 	var repoErr = errors.New("repo failed")
 
 	tests := []struct {
@@ -109,7 +134,7 @@ func TestJobService_Create(t *testing.T) {
 
 func TestJobService_GetByID(t *testing.T) {
 	job := model.JobModel{
-		ID:      "a",
+		ID:      testJobID,
 		Type:    "email",
 		Status:  model.Created,
 		Payload: []byte{1, 2, 3},
@@ -162,8 +187,8 @@ func TestJobService_Delete(t *testing.T) {
 		id      string
 		wantErr error
 	}{
-		{name: "success delete", id: "a", wantErr: nil},
-		{name: "not found job", id: "a", wantErr: errNotFound},
+		{name: "success delete", id: testJobID, wantErr: nil},
+		{name: "not found job", id: testJobID, wantErr: errNotFound},
 	}
 
 	for _, tt := range tests {
@@ -183,6 +208,63 @@ func TestJobService_Delete(t *testing.T) {
 			}
 			if repo.deletedID != tt.id {
 				t.Errorf("Delete() deletedID = %v, want %v", repo.deletedID, tt.id)
+			}
+		})
+	}
+}
+
+func TestJobService_Process(t *testing.T) {
+	errStart := errors.New("start failed")
+	errWork := errors.New("work failed")
+	errFinish := errors.New("finish failed")
+
+	tests := []struct {
+		name           string
+		startErr       error
+		workErr        error
+		finishErr      error
+		wantErrs       []error
+		wantWorkCalled bool
+		wantFinish     bool
+	}{
+		{name: "success", wantWorkCalled: true, wantFinish: true},
+		{name: "start fails", startErr: errStart, wantErrs: []error{errStart}},
+		{name: "work fails", workErr: errWork, wantErrs: []error{errWork}, wantWorkCalled: true, wantFinish: true},
+		{name: "finish fails", finishErr: errFinish, wantErrs: []error{errFinish}, wantWorkCalled: true, wantFinish: true},
+		{name: "work and finish fail", workErr: errWork, finishErr: errFinish, wantErrs: []error{errWork, errFinish}, wantWorkCalled: true, wantFinish: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			repo := &fakeRepo{startErr: tt.startErr, finishErr: tt.finishErr}
+			workCalled := false
+			work := func(context.Context, model.JobModel) error {
+				workCalled = true
+				return tt.workErr
+			}
+			service := NewJobService(repo, WithWork(work))
+
+			// Act
+			err := service.Process(context.Background(), model.JobModel{ID: testJobID})
+
+			// Assert
+			if len(tt.wantErrs) == 0 && err != nil {
+				t.Fatalf("Process() error = %v, want nil", err)
+			}
+			for _, want := range tt.wantErrs {
+				if !errors.Is(err, want) {
+					t.Errorf("Process() error = %v, want it to wrap %v", err, want)
+				}
+			}
+			if workCalled != tt.wantWorkCalled {
+				t.Errorf("work called = %v, want %v", workCalled, tt.wantWorkCalled)
+			}
+			if repo.finishCalled != tt.wantFinish {
+				t.Errorf("FinishJob called = %v, want %v", repo.finishCalled, tt.wantFinish)
+			}
+			if tt.wantFinish && !errors.Is(repo.finishWork, tt.workErr) {
+				t.Errorf("FinishJob workErr = %v, want %v", repo.finishWork, tt.workErr)
 			}
 		})
 	}

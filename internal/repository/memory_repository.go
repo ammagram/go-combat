@@ -47,17 +47,37 @@ func (r *MemoryJobRepository) Get(ctx context.Context, id string) (model.JobMode
 	return job, nil
 }
 
-func (r *MemoryJobRepository) Update(ctx context.Context, job model.JobModel) error {
+func (r *MemoryJobRepository) StartJob(ctx context.Context, id string) (model.JobModel, error) {
+	return r.transition(id, func(job *model.JobModel) error {
+		return job.Start()
+	})
+}
+
+func (r *MemoryJobRepository) FinishJob(ctx context.Context, id string, workErr error) (model.JobModel, error) {
+	return r.transition(id, func(job *model.JobModel) error {
+		if workErr != nil {
+			return job.Fail(workErr)
+		}
+		return job.Complete()
+	})
+}
+
+func (r *MemoryJobRepository) transition(id string, change func(*model.JobModel) error) (model.JobModel, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.jobs[job.ID]; !ok {
-		return fmt.Errorf("job %q: %w", job.ID, ErrNotFound)
+	job, ok := r.jobs[id]
+	if !ok {
+		return model.JobModel{}, fmt.Errorf("job %q: %w", id, ErrNotFound)
 	}
 
-	r.jobs[job.ID] = job
+	if err := change(&job); err != nil {
+		return model.JobModel{}, fmt.Errorf("job %q: %w", id, err)
+	}
 
-	return nil
+	r.jobs[id] = job
+
+	return job, nil
 }
 
 func (r *MemoryJobRepository) Delete(ctx context.Context, id string) error {

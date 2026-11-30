@@ -15,6 +15,7 @@ type JobResponse struct {
 	ID        string    `json:"id"`
 	Type      string    `json:"type"`
 	Status    string    `json:"status"`
+	Error     string    `json:"error,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -24,5 +25,6 @@ func toJobResponse(j model.JobModel) JobResponse {
 		Type:      j.Type,
 		Status:    j.Status.String(),
 		CreatedAt: j.CreatedAt,
+		Error:     j.Err,
 	}
 }

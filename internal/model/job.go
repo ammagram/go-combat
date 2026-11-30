@@ -4,10 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
-const MaxPayloadSize = 64 * 1024
+const (
+	MaxPayloadSize = 64 * 1024
+	MinTypeLength  = 2
+	MaxTypeLength  = 50
+)
 
 type JobStatus uint8
 
@@ -32,6 +40,23 @@ func (s JobStatus) IsValid() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+var ErrUnknownStatus = errors.New("unknown job status")
+
+func ParseJobStatus(s string) (JobStatus, error) {
+	switch s {
+	case "created":
+		return Created, nil
+	case "waiting":
+		return Waiting, nil
+	case "running":
+		return Running, nil
+	case "done":
+		return Done, nil
+	default:
+		return 0, fmt.Errorf("parse %q: %w", s, ErrUnknownStatus)
 	}
 }
 
@@ -101,12 +126,12 @@ func (j JobModel) IsFinished() bool {
 }
 
 func (j JobModel) Validate() error {
-	if j.ID == "" {
-		return fmt.Errorf("job id: %w", ErrInvalidJob)
+	if err := validateID(j.ID); err != nil {
+		return err
 	}
 
-	if j.Type == "" {
-		return fmt.Errorf("job type: %w", ErrInvalidJob)
+	if err := validateType(j.Type); err != nil {
+		return err
 	}
 
 	if !j.Status.IsValid() {
@@ -119,6 +144,27 @@ func (j JobModel) Validate() error {
 
 	if len(j.Payload) > MaxPayloadSize {
 		return fmt.Errorf("job payload: exceeds %d bytes: %w", MaxPayloadSize, ErrInvalidJob)
+	}
+
+	return nil
+}
+
+func validateID(id string) error {
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed.String() != id {
+		return fmt.Errorf("job id: must be a lowercase canonical uuid: %w", ErrInvalidJob)
+	}
+
+	return nil
+}
+
+func validateType(jobType string) error {
+	if utf8.RuneCountInString(strings.Trim(jobType, " ")) < MinTypeLength {
+		return fmt.Errorf("job type: shorter than %d characters: %w", MinTypeLength, ErrInvalidJob)
+	}
+
+	if utf8.RuneCountInString(jobType) > MaxTypeLength {
+		return fmt.Errorf("job type: longer than %d characters: %w", MaxTypeLength, ErrInvalidJob)
 	}
 
 	return nil
